@@ -1,0 +1,75 @@
+name: test build
+
+# Manual: Actions > test build > Run workflow (any branch).
+# Builds the packages exactly as "release" does (tests, Node.js checksums pinned and GPG-verified,
+# tools/build.sh), but publishes nothing: no tag, no release, so the add-on's setup page keeps
+# downloading the latest release. The archives are kept as artifacts of this run for 7 days, one
+# per system, each holding the same <system>.zip a release would publish, plus SHA256SUMS.
+# Download one, extract it, extract the <system>.zip inside, then run install.bat or ./install.sh.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: version
+        run: |
+          v="$(node -p "require('./src/meta.json').version")"
+          p="$(node -p "require('./package.json').version")"
+          [ "$v" = "$p" ] || { echo "::error::src/meta.json is $v, package.json is $p"; exit 1; }
+          echo "LABEL=video-audio-extractor-helper-$v-test-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: node --test
+      - name: pin Node.js checksums (GPG-verified)
+        run: sh tools/pin-node.sh
+      - name: build the packages
+        run: sh tools/build.sh
+      - name: one folder per system
+        run: |
+          for os in windows linux mac; do
+            mkdir -p "out/$os"
+            cp "dist/$os.zip" dist/SHA256SUMS "out/$os/"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.LABEL }}-windows
+          path: out/windows/
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.LABEL }}-linux
+          path: out/linux/
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.LABEL }}-mac
+          path: out/mac/
+          retention-days: 7
+      - name: summary
+        run: |
+          {
+            echo "### Test build $VERSION (${GITHUB_SHA::7}): not released"
+            echo
+            echo "Artifacts \`$LABEL-windows\`, \`-linux\`, \`-mac\`. Each holds the <system>.zip a release would publish."
+            echo
+            if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+              echo "Note: v$VERSION is already released; raise the version before running \"release\"."
+              echo
+            fi
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+            echo "Pinned portable Node.js:"
+            echo '```'
+            grep -v '^#' src/node-sha256.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
