@@ -139,4 +139,8 @@ test('malformed and oversized messages', async () => {
   assert.match(big.error, /too large/);
 });
 
-test.after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+// deleted at the end, also when the run is stopped (Ctrl+C, a CI timeout)
+process.on('exit', () => fs.rmSync(tmp, {recursive: true, force: true}));
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => process.exit(130));
+}

@@ -76,6 +76,14 @@ sh tools/pin-node.sh        # writes src/node-sha256.txt (needs curl and gpgv)
 sh tools/build.sh           # dist/windows.zip, dist/linux.zip, dist/mac.zip, dist/SHA256SUMS
 ```
 
+Releases are made by hand from GitHub Actions:
+
+- **test build**: builds the packages as a release would, without publishing anything; they are
+  kept for 7 days as artifacts of that run, one per system (each holds the `<system>.zip` a release
+  would publish, plus `SHA256SUMS`). Use it to try the installers before releasing.
+- **release**: publishes `src/meta.json`'s version as release `vX.Y.Z` with the packages; the
+  add-on's setup page downloads from the latest release.
+
 The Node.js versions the installers may download are set in `tools/pin-node.sh`
 (`MAIN` for 64-bit systems, `X86` for 32-bit Windows, whose last builds are Node.js 22).
 
