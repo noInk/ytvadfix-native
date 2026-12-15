@@ -1,0 +1,34 @@
+Video and Audio Extractor Helper
+https://github.com/noInk/YTVADFIX-native
+
+Native messaging host for the Firefox add-on "Video and Audio Extractor for YouTube"
+(add-on ID {0db10920-c0eb-4351-9011-72d858fb35c2}, https://github.com/noInk/YTVADFIX).
+
+This project is derived from "native-client" by andy-portmen, version 2.0.0
+(https://github.com/andy-portmen/native-client, tag v2.0.0,
+commit 9138814987f69b3bef4be426bb2da74e9b9d307b), distributed under the Mozilla Public
+License 2.0. This project uses the same license (see LICENSE).
+
+Derived files and what changed:
+- src/host.js: from host.js and messaging.js. Kept the native messaging framing and the
+  idea of killing child processes when the browser disconnects. Removed the sandboxed
+  "script" command, "exec", "spawn", "env", "post-message" and the deprecated commands;
+  added fixed commands for what the add-on needs (stat, dir, join, remove, ffmpeg,
+  which-ffmpeg) with checks on paths and file names; "spec" returns only five
+  environment variables; replies are capped to the native messaging limit.
+- src/install.js: from installer/core.js and installer/targets.js. Kept the per-browser
+  manifest locations of the Firefox family (Firefox incl. Firefox 147+ XDG folder,
+  Waterfox, Flatpak Firefox and LibreWolf) and the HKCU registry entries on Windows.
+  Removed the Chromium family, Thunderbird, Tor Browser, the product catalog, product and
+  browser selection, the TUI and plain prompts, and custom IDs: the manifest allows only
+  the add-on above.
+- platforms/unix/install.sh, platforms/windows/install.bat: from install.sh and
+  platforms/windows/install.bat. Kept the bootstrap idea (system Node.js, otherwise a
+  portable one from nodejs.org). The portable runtime is now accepted only if its SHA-256
+  matches src/node-sha256.txt, which tools/pin-node.sh generates from GPG-verified
+  checksums (no download of unverified runtimes, no fallback to skipping the check).
+- platforms/*/uninstall.*: rewritten for this host's name and folders.
+
+Not derived (new): src/meta.json, tools/, test/, .github/, README.md, CHANGES.md.
+
+This project is not affiliated with or endorsed by andy-portmen.

@@ -1,0 +1,9 @@
+{
+  "name": "io.github.noink.video_audio_extractor_helper",
+  "description": "Video and Audio Extractor Helper: FFmpeg and large downloads for Video and Audio Extractor for YouTube",
+  "version": "1.0.0",
+  "dirName": "Video-Audio-Extractor-Helper",
+  "allowed_extensions": [
+    "{0db10920-c0eb-4351-9011-72d858fb35c2}"
+  ]
+}
