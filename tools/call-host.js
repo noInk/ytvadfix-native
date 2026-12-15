@@ -29,9 +29,11 @@ if (m.name !== meta.name) {
 if (JSON.stringify(m.allowed_extensions) !== JSON.stringify(meta.allowed_extensions)) {
   fail('allowed_extensions ' + JSON.stringify(m.allowed_extensions));
 }
-// Node.js does not start .bat files without cmd.exe (Firefox does)
+// Node.js does not start .bat files without cmd.exe (Firefox does). With /s, cmd.exe removes the
+// first and the last quote of the line, so the whole line is put in one more pair of quotes:
+// ""run.bat" "manifest.json" "id"" becomes "run.bat" "manifest.json" "id"
 const run = id => /\.bat$/i.test(m.path) ?
-  spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + m.path + '" "' + file + '" ' + id], {windowsVerbatimArguments: true}) :
+  spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '""' + m.path + '" "' + file + '" "' + id + '""'], {windowsVerbatimArguments: true}) :
   spawn(m.path, [file, id]);
 
 function ask(id, check) {
