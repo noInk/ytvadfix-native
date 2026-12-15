@@ -4,6 +4,7 @@ name: release
 # Publishes version src/meta.json as release "vX.Y.Z" (the tag is created on the current commit)
 # with windows.zip, linux.zip, mac.zip and SHA256SUMS. The add-on's setup page downloads from the
 # latest release. It stops if the tag already exists or if "ci" has not passed on this commit.
+# To try the packages first without publishing anything, run "test build" (test-build.yml).
 
 on:
   workflow_dispatch:
