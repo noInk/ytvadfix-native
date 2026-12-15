@@ -1,0 +1,122 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [22, 26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: shellcheck -s sh platforms/unix/*.sh tools/*.sh
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: sh tools/pin-node.sh
+      - run: sh tools/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  # installs the built archives with the system Node.js and with the portable one,
+  # then talks to the host through its manifest as Firefox would
+  install-unix:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - name: install, call, uninstall
+        shell: bash
+        run: |
+          set -eu
+          NODE=$(command -v node)
+          if [ "$RUNNER_OS" = macOS ]; then
+            os=mac; M="$HOME/Library/Application Support/Mozilla/NativeMessagingHosts/io.github.noink.video_audio_extractor_helper.json"
+          else
+            os=linux; M="$HOME/.mozilla/native-messaging-hosts/io.github.noink.video_audio_extractor_helper.json"
+          fi
+          unzip -q "dist/$os.zip" -d t-system
+          ./t-system/install.sh
+          "$NODE" tools/call-host.js "$M"
+          ./t-system/uninstall.sh
+          test ! -e "$M"
+          # portable Node.js: no node on the PATH
+          unzip -q "dist/$os.zip" -d t-portable
+          if env PATH=/usr/bin:/bin sh -c 'command -v node' >/dev/null; then
+            echo "::warning::node is in /usr/bin here; portable path not tested"
+          else
+            env PATH=/usr/bin:/bin ./t-portable/install.sh
+            grep -q '"$DIR/node"' "$("$NODE" -p 'require(process.argv[1]).path' "$M")"
+            "$NODE" tools/call-host.js "$M"
+            ./t-portable/uninstall.sh
+          fi
+
+  install-windows:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+      - name: install, call, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $node = (Get-Command node).Source
+          $key = 'HKCU:\Software\Mozilla\NativeMessagingHosts\io.github.noink.video_audio_extractor_helper'
+          Expand-Archive dist/windows.zip t-system
+          cmd /c "t-system\install.bat < NUL"
+          if ($LASTEXITCODE) { exit 1 }
+          & $node tools/call-host.js (Get-ItemProperty $key).'(default)'
+          if ($LASTEXITCODE) { exit 1 }
+          cmd /c "t-system\uninstall.bat < NUL"
+          if (Test-Path $key) { throw 'registry entry left' }
+          # portable Node.js: no node on the PATH
+          Expand-Archive dist/windows.zip t-portable
+          $saved = $env:Path
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          cmd /c "t-portable\install.bat < NUL"
+          $code = $LASTEXITCODE
+          $env:Path = $saved
+          if ($code) { exit 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Video-Audio-Extractor-Helper\node.exe")) { throw 'portable node.exe missing' }
+          & $node tools/call-host.js (Get-ItemProperty $key).'(default)'
+          if ($LASTEXITCODE) { exit 1 }
+          cmd /c "t-portable\uninstall.bat < NUL"
