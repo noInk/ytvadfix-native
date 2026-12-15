@@ -62,8 +62,27 @@ own uninstaller if no other add-on needs it.
 | `dir` | names in a folder that contain a given text (at most 5000) |
 | `join` | appends `*.chunkNNN` files to a media file, then deletes them |
 | `remove` | deletes media files (`.mp4`, `.webm`, `.m4a`, `.mkv`, `.opus`, `.mp3`…), nothing else |
-| `ffmpeg` | runs an executable whose name starts with `ffmpeg` (`.exe` on Windows), without a shell; returns its exit code and the last 64 KB of its output |
+| `ffmpeg` | runs an executable whose name starts with `ffmpeg` (`.exe` on Windows), without a shell, with the arguments below; returns its exit code and the last 64 KB of its output |
 | `which-ffmpeg` | lists FFmpeg executables on the PATH, without running them |
+
+Only the add-on can use it. Firefox starts the host only for the add-on IDs in its manifest, and
+passes the path of the manifest and the ID of the add-on that started it as arguments: the host
+checks that ID too, and answers any other with a refusal (code `-1009`).
+
+FFmpeg runs only with arguments that read existing audio/video files and write one new one:
+
+- `-version` alone, or
+- options from a fixed list (`-loglevel`, `-ss`, `-t`, `-map`, `-c`/`-codec`, `-acodec`, `-vcodec`,
+  `-b`, `-q`, `-ar`, `-ac`, `-metadata`, `-movflags`, `-f` with a plain file format…), inputs
+  (`-i`) that are existing audio/video files given as absolute paths, and one output, the last
+  argument, a new audio/video file in an existing folder;
+- filters (`-af`, `-vf`) only from a short list that changes the sound or the picture and nothing
+  else (`volume`, `loudnorm`, `atempo`, `aresample`, `afade`…, `scale`, `crop`, `fps`, `setpts`…),
+  in a simple chain; no `-filter_complex`, no filters that open files or sockets or load plugins;
+- no protocols or URLs, no network shares, no playlists or lists of files, no `-y`: the host adds
+  `-nostdin -n` (never wait, never overwrite)
+  and reads each input only as a local file of a known container format
+  (`-protocol_whitelist file -format_whitelist …`).
 
 Compared with native-client 2.0.0 it has no sandboxed scripts, no `exec`/`spawn` of other
 programs, no full environment dump, no Chromium manifests and no list of other extensions.

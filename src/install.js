@@ -131,16 +131,18 @@ function plan(options) {
     ops.push({op: 'unlink', path: nodeLocal, optional: true});
   }
 
+  // Firefox starts it with two arguments (the manifest's path and the add-on's ID), which the host
+  // checks: the run script passes them on
   const run = P.join(dir, isWin ? 'run.bat' : 'run.sh');
   if (isWin) {
     const node = options.addNode ? '"%~dp0node.exe"' : '"' + options.execPath + '"';
     ops.push({op: 'write', path: run, mode: 0o644,
-      content: '@echo off\r\n' + node + ' "%~dp0host.js"\r\n'});
+      content: '@echo off\r\n' + node + ' "%~dp0host.js" %*\r\n'});
   }
   else {
     const body = options.addNode ?
-      'DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$DIR/node" "$DIR/host.js"\n' :
-      'exec ' + sq(options.execPath) + ' ' + sq(P.join(dir, 'host.js')) + '\n';
+      'DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$DIR/node" "$DIR/host.js" "$@"\n' :
+      'exec ' + sq(options.execPath) + ' ' + sq(P.join(dir, 'host.js')) + ' "$@"\n';
     ops.push({op: 'write', path: run, mode: 0o755, content: '#!/bin/sh\n' + body});
   }
 
@@ -166,7 +168,7 @@ function plan(options) {
         // the sandboxed browser starts the host outside the sandbox
         const wrapper = P.join(d, NAME + '.sh');
         ops.push({op: 'write', path: wrapper, mode: 0o755,
-          content: '#!/bin/sh\nexec flatpak-spawn --host ' + sq(run) + '\n'});
+          content: '#!/bin/sh\nexec flatpak-spawn --host ' + sq(run) + ' "$@"\n'});
         ops.push({op: 'write', path: P.join(d, NAME + '.json'), mode: 0o644, content: manifest(wrapper)});
       }
       notes.push(t.label + ': the browser needs permission to start programs outside its sandbox:\n' +

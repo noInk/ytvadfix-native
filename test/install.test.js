@@ -35,7 +35,7 @@ test('Linux: Firefox in both folders, only our ID, system Node by absolute path'
     assert.strictEqual(m.path, '/home/u/.local/share/Video-Audio-Extractor-Helper/run.sh');
   }
   const run = writes(p).find(o => o.path.endsWith('run.sh'));
-  assert.strictEqual(run.content, "#!/bin/sh\nexec '/usr/bin/node' '/home/u/.local/share/Video-Audio-Extractor-Helper/host.js'\n");
+  assert.strictEqual(run.content, "#!/bin/sh\nexec '/usr/bin/node' '/home/u/.local/share/Video-Audio-Extractor-Helper/host.js' \"$@\"\n");
   assert.deepStrictEqual(p.selected, ['Firefox']);
   assert.ok(p.skipped.includes('Waterfox'));
 });
@@ -51,7 +51,7 @@ test('Linux: detected browsers and Flatpak', () => {
   assert.deepStrictEqual(p.selected, ['Firefox', 'LibreWolf', 'Firefox (Flatpak)']);
   assert.ok(p.ops.some(o => o.op === 'copy' && o.to === '/d/Video-Audio-Extractor-Helper/node'));
   const wrapper = writes(p).find(o => o.path.endsWith('.var/app/org.mozilla.firefox/.mozilla/native-messaging-hosts/' + NAME + '.sh'));
-  assert.strictEqual(wrapper.content, "#!/bin/sh\nexec flatpak-spawn --host '/d/Video-Audio-Extractor-Helper/run.sh'\n");
+  assert.strictEqual(wrapper.content, "#!/bin/sh\nexec flatpak-spawn --host '/d/Video-Audio-Extractor-Helper/run.sh' \"$@\"\n");
   assert.ok(writes(p).some(o => o.path === '/c/mozilla/native-messaging-hosts/' + NAME + '.json'));
 });
 
@@ -76,7 +76,7 @@ test('Windows: one manifest, HKCU Mozilla key, portable Node copied', () => {
   assert.strictEqual(m.path, dir + '\\run.bat');
   assert.deepStrictEqual(m.allowed_extensions, [ID]);
   const run = writes(p).find(o => o.path.endsWith('run.bat'));
-  assert.strictEqual(run.content, '@echo off\r\n"%~dp0node.exe" "%~dp0host.js"\r\n');
+  assert.strictEqual(run.content, '@echo off\r\n"%~dp0node.exe" "%~dp0host.js" %*\r\n');
   assert.ok(p.ops.some(o => o.op === 'copy' && o.to === dir + '\\node.exe'));
 });
 

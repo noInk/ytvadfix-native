@@ -13,9 +13,13 @@ const {spawn} = require('child_process');
 const HOST = path.join(__dirname, '..', 'src', 'host.js');
 const isWin = process.platform === 'win32';
 
-function send(msg, env) {
+const ID = require('../src/meta.json').allowed_extensions[0];
+
+// as Firefox starts it: the manifest's path and the add-on's ID (`id`: another one, or null for none)
+function send(msg, env, id = ID) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [HOST], {env: Object.assign({}, process.env, env || {})});
+    const args = id === null ? [HOST] : [HOST, '/path/to/manifest.json', id];
+    const p = spawn(process.execPath, args, {env: Object.assign({}, process.env, env || {})});
     p.stdin.on('error', () => {}); // the host may stop reading (e.g. a message too large)
     let buf = Buffer.alloc(0);
     const timer = setTimeout(() => {
@@ -51,6 +55,17 @@ test('version and spec', async () => {
   assert.strictEqual(s.separator, path.sep);
   assert.ok(!('SECRET_TOKEN' in s.env), 'spec must not expose the whole environment');
   assert.ok(!('PATH' in s.env));
+});
+
+test('started by another add-on, or without an add-on ID: every message refused', async () => {
+  for (const id of ['other@example.org', '', null]) {
+    for (const msg of [{cmd: 'version'}, {cmd: 'dir', path: tmp}, {cmd: 'ffmpeg', command: 'ffmpeg', arguments: ['-version']}]) {
+      const r = await send(msg, null, id);
+      assert.strictEqual(r.code, -1009, JSON.stringify([id, msg]));
+      assert.match(r.error, /answers only the add-on/);
+      assert.ok(!('files' in r) && !('version' in r));
+    }
+  }
 });
 
 test('commands of the original native client are gone', async () => {
@@ -121,15 +136,80 @@ test('ffmpeg runs and which-ffmpeg finds it', {skip: isWin && 'needs a real ffmp
   const fake = path.join(bin, 'ffmpeg');
   fs.writeFileSync(fake, '#!/bin/sh\necho "ffmpeg version 7.1.1 fake" >&2\necho "args: $*"\n');
   fs.chmodSync(fake, 0o755);
-  const r = await send({cmd: 'ffmpeg', command: fake, arguments: ['-i', 'a b.mp4', '$(touch pwned)']});
-  assert.strictEqual(r.code, 0);
+  fs.writeFileSync(f('in $(touch pwned).m4a'), 'x');
+  const out = f('out.m4a');
+  const r = await send({cmd: 'ffmpeg', command: fake, arguments: ['-loglevel', 'error', '-ss', '2.000', '-i', f('in $(touch pwned).m4a'), '-c:a', 'copy', '-t', '6.000', out]});
+  assert.strictEqual(r.code, 0, JSON.stringify(r));
   assert.match(r.stderr, /ffmpeg version 7\.1\.1/);
-  assert.strictEqual(r.stdout.trim(), 'args: -i a b.mp4 $(touch pwned)');
+  assert.strictEqual(r.stdout.trim(), 'args: -nostdin -n -loglevel error -ss 2.000 -protocol_whitelist file ' +
+    '-format_whitelist mov,matroska,webm,mp3,ogg,aac,wav,flac,flv,mpegts -i ' + f('in $(touch pwned).m4a') + ' -c:a copy -t 6.000 ' + out);
   assert.ok(!fs.existsSync(path.join(process.cwd(), 'pwned')), 'arguments must not reach a shell');
+  assert.strictEqual((await send({cmd: 'ffmpeg', command: fake, arguments: ['-version']})).code, 0);
   const w = await send({cmd: 'which-ffmpeg'}, {PATH: bin + path.delimiter + '/nonexistent'});
   assert.deepStrictEqual(w.files, [fake]);
-  const bare = await send({cmd: 'ffmpeg', command: 'ffmpeg', arguments: []}, {PATH: bin});
+  const bare = await send({cmd: 'ffmpeg', command: 'ffmpeg', arguments: ['-version']}, {PATH: bin});
   assert.strictEqual(bare.code, 0);
+});
+
+// what FFmpeg may be asked to do: read existing audio/video files, write one new one
+test('ffmpeg arguments: only local audio/video in, one new audio/video file out', async () => {
+  const {ffmpegArguments} = require('../src/host.js');
+  fs.writeFileSync(f('in.m4a'), 'x');
+  fs.writeFileSync(f('in.mp4'), 'x');
+  fs.writeFileSync(f('exists.mp4'), 'x');
+  fs.writeFileSync(f('notes.txt'), 'x');
+  const ok = [
+    ['-version'],
+    ['-loglevel', 'error', '-i', f('in.m4a'), '-i', f('in.mp4'), '-acodec', 'copy', '-vcodec', 'copy', f('o.mp4')],
+    ['-loglevel', 'error', '-i', f('in.m4a'), '-q:a', '0', f('o.mp3')],
+    ['-loglevel', 'error', '-i', f('in.m4a'), '-map', '0:a', '-c:a', 'aac', '-b:a', '256k', f('o.m4a')],
+    ['-loglevel', 'error', '-i', f('in.m4a'), '-acodec', 'copy', '-vn', f('o.opus')],
+    ['-loglevel', 'error', '-ss', '1.500', '-i', f('in.mp4'), '-map', '0', '-c', 'copy', '-t', '6.000', f('o.mkv')],
+    ['-i', f('in.m4a'), '-metadata', 'title=A: B', '-metadata:s:a:0', 'language=ita', f('o.m4a')],
+    ['-i', f('in.m4a'), '-af', 'loudnorm', '-q:a', '0', f('o.mp3')],
+    ['-i', f('in.m4a'), '-af', 'volume=2,atempo=1.25,afade=t=in:d=3', f('o2.mp3')],
+    ['-i', f('in.m4a'), '-filter:a', 'aresample=48000', f('o3.mp3')],
+    ['-i', f('in.mp4'), '-vf', 'scale=1280:-2,fps=30,setpts=PTS-STARTPTS', '-af', 'volume=0.5', f('o.mkv')]
+  ];
+  for (const a of ok) {
+    const r = ffmpegArguments(a);
+    assert.ok(a[0] === '-version' ? r.length === 1 : r[0] === '-nostdin' && r[1] === '-n', JSON.stringify(a));
+  }
+  const refused = [
+    [['-i', f('in.m4a'), f('exists.mp4')], /exists already/],
+    [['-i', f('notes.txt'), f('o.mp4')], /does not handle/],
+    [['-i', '/etc/passwd', f('o.mp4')], /does not handle|not found/],
+    [['-i', 'http://example.org/x.mp4', f('o.mp4')], /absolute path/],
+    [['-i', f('in.m4a'), '-af', 'amovie=' + f('notes.txt'), f('o.mp4')], /filter not allowed in -af: amovie/],
+    [['-i', f('in.m4a'), '-af', 'volume=2,amovie=x.mp4', f('o.mp4')], /filter not allowed in -af: amovie/],
+    [['-i', f('in.m4a'), '-af', "volume='2,amovie=x.mp4'", f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.m4a'), '-af', 'volume=2;[a]amovie=x', f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.m4a'), '-af', 'ladspa=f=/usr/lib/x.so', f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.m4a'), '-af', 'azmq', f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.mp4'), '-vf', 'subtitles=' + f('notes.txt'), f('o.mp4')], /filter not allowed in -vf: subtitles/],
+    [['-i', f('in.mp4'), '-vf', 'drawtext=textfile=' + f('notes.txt'), f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.mp4'), '-vf', 'scale=1280:-2\\,movie=x', f('o.mp4')], /filter not allowed/],
+    [['-i', f('in.mp4'), '-vf', 'volume=2', f('o.mp4')], /filter not allowed in -vf: volume/],
+    [['-i', f('in.mp4'), '-filter:s', 'x', f('o.mp4')], /not allowed/],
+    [['-i', f('in.m4a'), '-filter_complex', 'x', f('o.mp4')], /not allowed/],
+    [['-i', f('in.m4a'), '-f', 'hls', f('o.mp4')], /format not allowed/],
+    [['-f', 'lavfi', '-i', 'sine', f('o.mp4')], /format not allowed/],
+    [['-f', 'concat', '-i', f('in.mp4'), f('o.mp4')], /format not allowed/],
+    [['-i', f('in.m4a'), f('o.mp4'), f('second.mp4')], /one file only/],
+    [['-i', f('in.m4a'), '-y', f('o.mp4')], /not allowed: -y/],
+    [['-i', f('in.m4a'), '-report', f('o.mp4')], /not allowed/],
+    [['-i', f('in.m4a'), f('.bashrc')], /does not handle/],
+    [['-i', f('in.m4a'), 'pipe:1'], /protocol/],
+    [['-i', f('in.m4a'), '-loglevel', 'file:/x', f('o.mp4')], /plain value/],
+    [['-i', f('in.m4a'), path.join(tmp, 'missing', 'o.mp4')], /folder not found/],
+    [['-i', f('in.m4a')], /output/],
+    [[f('o.mp4')], /input/],
+    [['-i', '//server/share/in.mp4', f('o.mp4')], /network share/],
+    [['-i', f('in.m4a'), '\\\\server\\share\\o.mp4'], /network share|absolute/]
+  ];
+  for (const [a, why] of refused) {
+    assert.throws(() => ffmpegArguments(a), why, JSON.stringify(a));
+  }
 });
 
 test('malformed and oversized messages', async () => {

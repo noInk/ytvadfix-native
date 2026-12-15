@@ -19,6 +19,12 @@
  *   {cmd: 'remove', files}                -> {code} or {code: 1, error}
  *   {cmd: 'ffmpeg', command, arguments}   -> {code, stdout, stderr}
  *   {cmd: 'which-ffmpeg'}                 -> {code, files}
+ *
+ * Firefox starts the host with two arguments: the path of the app manifest and the ID of the
+ * add-on that started it. Started without this add-on's ID, the host answers every message with a
+ * refusal (code -1009). FFmpeg runs only with arguments that read existing audio/video files and
+ * write one new audio/video file, with a few sound and picture filters at most (see
+ * ffmpegArguments), or with "-version".
  */
 'use strict';
 
@@ -44,6 +50,145 @@ const CHUNK = /\.chunk\d{3,}$/i;
 const ENV_KEYS = ['HOME', 'USERPROFILE', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles'];
 
 class Refused extends Error {}
+
+// --- the add-on that started the host --------------------------------------------
+
+// null when argv (Firefox: [node, host.js, manifest path, add-on ID]) names an allowed add-on,
+// otherwise why not
+function callerRefusal(argv) {
+  const id = argv[3];
+  if (typeof id === 'string' && meta.allowed_extensions.indexOf(id) !== -1) {
+    return null;
+  }
+  return 'This host answers only the add-on ' + meta.allowed_extensions.join(', ') +
+    '; it was started ' + (id ? 'by ' + id : 'without an add-on ID') + '.';
+}
+
+// --- what FFmpeg may be asked to do ---------------------------------------------------
+
+// options without a value
+const FFMPEG_FLAGS = new Set(['-hide_banner', '-nostdin', '-n', '-vn', '-an', '-sn', '-dn', '-shortest',
+  '-copyts', '-start_at_zero', '-nostats', '-stats']);
+// options with one value (the part before ":" counts: "-c:a", "-b:a", "-metadata:s:a:0"...)
+const FFMPEG_VALUES = new Set(['-loglevel', '-v', '-ss', '-t', '-to', '-sseof', '-map', '-map_metadata',
+  '-map_chapters', '-c', '-codec', '-acodec', '-vcodec', '-scodec', '-b', '-ab', '-q', '-aq', '-qscale',
+  '-ar', '-ac', '-avoid_negative_ts', '-movflags', '-metadata', '-threads', '-strict', '-f',
+  '-id3v2_version', '-write_id3v1', '-fflags', '-tag', '-disposition', '-profile', '-preset', '-crf',
+  '-pix_fmt', '-sample_fmt', '-channel_layout', '-frames', '-fs', '-max_muxing_queue_size']);
+// formats "-f" may name: plain files, one in, one out (no playlists, segments, lists or devices)
+const FFMPEG_FORMATS = new Set(['mp4', 'mov', 'ipod', 'm4a', 'matroska', 'webm', 'mp3', 'adts', 'ogg',
+  'opus', 'wav', 'flac', 'mpegts']);
+// filters "-af" / "-vf" (or "-filter:a" / "-filter:v") may use: they change the sound or the
+// picture and nothing else (none opens a file or a socket, loads a plugin or runs a command).
+// A simple chain only, "name=opt:opt,name": no quotes, escapes, labels or graphs ("-filter_complex").
+const AUDIO_FILTERS = new Set(['volume', 'loudnorm', 'dynaudnorm', 'atempo', 'aresample', 'aformat', 'afade',
+  'apad', 'atrim', 'asetpts', 'asetrate', 'adelay', 'highpass', 'lowpass', 'equalizer', 'bass', 'treble',
+  'acompressor', 'alimiter', 'pan', 'silenceremove', 'aecho']);
+const VIDEO_FILTERS = new Set(['scale', 'crop', 'pad', 'fps', 'setsar', 'setdar', 'format', 'transpose', 'hflip',
+  'vflip', 'rotate', 'trim', 'setpts', 'yadif', 'bwdif', 'eq', 'hqdn3d', 'unsharp']);
+const FILTER = /^([a-z0-9_]+)(?:=([A-Za-z0-9_.:=+\-*/()% ]*))?$/;
+
+function filterChain(value, allowed, what) {
+  for (const f of value.split(',')) {
+    const m = FILTER.exec(f.trim());
+    if (!m || !allowed.has(m[1])) {
+      throw new Refused('FFmpeg filter not allowed in ' + what + ': ' + f.trim().split('=')[0] +
+        ' (allowed: ' + [...allowed].join(', ') + ')');
+    }
+  }
+  return value;
+}
+
+// what an input may be read as: local files only, of these container formats (FFmpeg's demuxer
+// names: "mov" is MP4/M4A/MOV, "matroska" is MKV/WebM), so not a playlist or a list of other files
+const INPUT_OPTIONS = ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska,webm,mp3,ogg,aac,wav,flac,flv,mpegts'];
+// "http:", "file:", "concat:", "pipe:"... but not a Windows drive ("C:\")
+const PROTOCOL = /^[a-z][a-z0-9+.-]+:/i;
+// a network share ("\\server\share", "//server/share")
+const SHARE = /^(\\\\|\/\/)/;
+
+function localPath(p, what) {
+  if (SHARE.test(p)) {
+    throw new Refused(what + ' is on a network share: ' + p);
+  }
+  return absolute(p, what);
+}
+
+/*
+ * The arguments FFmpeg runs with: "-version" alone, or options from FFMPEG_FLAGS/FFMPEG_VALUES,
+ * filters from AUDIO_FILTERS/VIDEO_FILTERS, inputs ("-i") that are existing audio/video files, and
+ * one output, the last argument, a new audio/video file in an existing folder. No other filters,
+ * no protocols or URLs, no network shares, no other files. "-nostdin -n" go first: FFmpeg never waits for an answer and never overwrites; each
+ * input is read only as a local file of a known container format (INPUT_OPTIONS).
+ */
+function ffmpegArguments(args) {
+  if (args.length === 1 && args[0] === '-version') {
+    return args;
+  }
+  const out = [];
+  let output = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (PROTOCOL.test(a) && !/^[a-z]:[\\/]/i.test(a)) {
+      throw new Refused('FFmpeg argument not allowed (a protocol or URL): ' + a);
+    }
+    if (a === '-i') {
+      const file = regularFile(localPath(args[i + 1], 'FFmpeg input'), MEDIA, 'FFmpeg input');
+      out.push(...INPUT_OPTIONS, a, file);
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      const base = a.split(':')[0];
+      if (FFMPEG_FLAGS.has(a)) {
+        out.push(a);
+        continue;
+      }
+      if (!FFMPEG_VALUES.has(base) && ['-af', '-vf', '-filter:a', '-filter:v'].indexOf(a) === -1) {
+        throw new Refused('FFmpeg option not allowed: ' + a);
+      }
+      const value = args[i + 1];
+      if (typeof value !== 'string' || (PROTOCOL.test(value) && !/^[a-z]:[\\/]/i.test(value))) {
+        throw new Refused('FFmpeg option ' + a + ' needs a plain value');
+      }
+      if (base === '-f' && !FFMPEG_FORMATS.has(value)) {
+        throw new Refused('FFmpeg format not allowed: ' + value);
+      }
+      if (a === '-af' || a === '-filter:a') {
+        filterChain(value, AUDIO_FILTERS, a);
+      }
+      else if (a === '-vf' || a === '-filter:v') {
+        filterChain(value, VIDEO_FILTERS, a);
+      }
+      out.push(a, value);
+      i += 1;
+      continue;
+    }
+    // not an option: the output, which must be the last argument
+    if (i !== args.length - 1) {
+      throw new Refused('FFmpeg may write one file only, given last: ' + a);
+    }
+    const file = localPath(a, 'FFmpeg output');
+    if (!MEDIA.test(path.basename(file))) {
+      throw new Refused('FFmpeg output has a name this host does not handle: ' + path.basename(file));
+    }
+    if (fs.existsSync(file)) {
+      throw new Refused('FFmpeg output exists already: ' + file);
+    }
+    if (!fs.existsSync(path.dirname(file))) {
+      throw new Refused('FFmpeg output folder not found: ' + path.dirname(file));
+    }
+    output = file;
+    out.push(file);
+  }
+  if (!output) {
+    throw new Refused('FFmpeg needs an output file, given last');
+  }
+  if (out.indexOf('-i') === -1) {
+    throw new Refused('FFmpeg needs an input file ("-i")');
+  }
+  return ['-nostdin', '-n'].concat(out);
+}
 
 const children = new Set();
 
@@ -242,7 +387,7 @@ const commands = {
 
   ffmpeg(msg) {
     const file = ffmpegExecutable(msg.command);
-    const args = stringArray(msg.arguments || [], 'arguments', MAX_ARGS);
+    const args = ffmpegArguments(stringArray(msg.arguments || [], 'arguments', MAX_ARGS));
     return new Promise(resolve => {
       let stdout = '';
       let stderr = '';
@@ -304,7 +449,8 @@ function frame(obj) {
   return Buffer.concat([len, body]);
 }
 
-function start(input, output) {
+// `refusal` (callerRefusal): when set, every message gets it as answer, nothing else is done
+function start(input, output, refusal = null) {
   let buf = Buffer.alloc(0);
   let queue = Promise.resolve();
 
@@ -334,7 +480,7 @@ function start(input, output) {
         msg = undefined;
       }
       // one message at a time, replies in order
-      queue = queue.then(() => handle(msg)).then(r => output.write(frame(r)));
+      queue = queue.then(() => refusal ? {code: -1009, error: refusal} : handle(msg)).then(r => output.write(frame(r)));
     }
   });
 
@@ -351,7 +497,7 @@ function start(input, output) {
 }
 
 if (require.main === module) {
-  start(process.stdin, process.stdout);
+  start(process.stdin, process.stdout, callerRefusal(process.argv));
 }
 
-module.exports = {handle, frame, start, whichFFmpeg, MEDIA, CHUNK};
+module.exports = {handle, frame, start, whichFFmpeg, ffmpegArguments, callerRefusal, MEDIA, CHUNK};
