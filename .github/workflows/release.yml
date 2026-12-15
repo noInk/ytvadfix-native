@@ -1,0 +1,66 @@
+name: release
+
+# Manual: Actions > release > Run workflow (from main).
+# Publishes version src/meta.json as release "vX.Y.Z" (the tag is created on the current commit)
+# with windows.zip, linux.zip, mac.zip and SHA256SUMS. The add-on's setup page downloads from the
+# latest release. It stops if the tag already exists or if "ci" has not passed on this commit.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: version from src/meta.json, not yet released
+        run: |
+          v="v$(node -p "require('./src/meta.json').version")"
+          p="v$(node -p "require('./package.json').version")"
+          [ "$v" = "$p" ] || { echo "::error::src/meta.json is $v, package.json is $p"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then
+            echo "::error::$v already exists: raise the version in src/meta.json, package.json and CHANGES.md"
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: ci passed on this commit
+        run: |
+          c=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --limit 1 --json conclusion -q '.[0].conclusion')
+          [ "$c" = success ] || { echo "::error::ci on $GITHUB_SHA: ${c:-not run}. Wait for it to pass."; exit 1; }
+      - run: node --test
+      - name: pin Node.js checksums (GPG-verified)
+        run: sh tools/pin-node.sh
+      - name: build the packages
+        run: sh tools/build.sh
+      - name: publish
+        run: |
+          {
+            echo "Native host for Video and Audio Extractor for YouTube."
+            echo
+            echo "Download the archive for your system, extract it and run install.bat (Windows) or ./install.sh (Linux, macOS)."
+            echo
+            echo "Pinned portable Node.js (used only when Node.js 22+ is not installed):"
+            echo '```'
+            grep -v '^#' src/node-sha256.txt
+            echo '```'
+            echo "Archives:"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$VERSION" dist/windows.zip dist/linux.zip dist/mac.zip dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Video and Audio Extractor Helper $VERSION" --notes-file notes.md
