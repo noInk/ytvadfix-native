@@ -1,8 +1,12 @@
 name: ci
 
+# Runs on every push and pull request, and by hand: Actions > ci > Run workflow (e.g. when GitHub
+# could not start some jobs, such as the macOS ones). "release" takes the newest ci run of its
+# commit, a manual one included.
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
