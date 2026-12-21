@@ -1,5 +1,16 @@
 # Changes
 
+## 1.0.1 — December 2026
+
+- Portable Node.js 26.15.1 instead of 26.15.0 (Windows x64/arm64, Linux, macOS), with its pinned,
+  GPG-verified SHA-256. Node.js 26.15.1 fixes a critical flaw in `JSON.parse()` that affects every
+  earlier 26.x release. The Helper only parses the messages Firefox passes from this add-on, so it
+  was not exposed in practice, but the bundled runtime should not carry a known critical flaw.
+  32-bit Windows keeps Node.js 22.24.0, which is not affected. A system Node.js 22+ is still used
+  first: if yours is a 26.x older than 26.15.1, update it.
+- Nothing else changes: same commands, same checks, same install folder. Installing 1.0.1 over
+  1.0.0 replaces the portable Node.js; the add-on needs no update.
+
 ## 1.0.0 — December 2026
 
 First release, derived from andy-portmen/native-client 2.0.0 (see NOTICE).

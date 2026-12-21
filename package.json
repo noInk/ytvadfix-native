@@ -1,6 +1,6 @@
 {
   "name": "video-audio-extractor-helper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Native messaging host of the Firefox add-on Video and Audio Extractor for YouTube",
   "license": "MPL-2.0",

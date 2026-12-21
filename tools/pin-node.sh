@@ -15,7 +15,7 @@
 
 set -eu
 
-MAIN=v26.15.0   # Windows x64/arm64, Linux x64/arm64, macOS x64/arm64
+MAIN=v26.15.1   # Windows x64/arm64, Linux x64/arm64, macOS x64/arm64
 X86=v22.24.0    # Windows 32-bit: Node.js 23+ has no 32-bit Windows builds
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
